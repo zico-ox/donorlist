@@ -163,7 +163,7 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
     // Remove non-digit characters for the URL
     const cleanPhone = phone.replace(/[^\d+]/g, '');
     
-    const message = `Dear ${name},\n\nThank you for your generous donation of ${currency} ${amount}. Your support is greatly appreciated.\n\nRegards,\nDonation Manager`;
+    const message = `Dear *${name.toUpperCase()}*,\n\nWe gratefully acknowledge receipt of your donation of *${currency} ${amount}*. Thank you for your generous support.\n\nSincerely,\n*Donation Manager*`;
     const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
     
     window.open(url, '_blank');
