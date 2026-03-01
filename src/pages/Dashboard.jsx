@@ -61,7 +61,7 @@ const Dashboard = () => {
   return (
     <div className="min-h-screen bg-slate-50 font-sans selection:bg-indigo-100 selection:text-indigo-700">
       {/* Navbar */}
-      <nav className="bg-white/80 backdrop-blur-md text-slate-800 px-6 py-4 shadow-sm sticky top-0 z-50 border-b border-slate-200/60 transition-all duration-300">
+      <nav className="hidden md:block bg-white/80 backdrop-blur-md text-slate-800 px-6 py-4 shadow-sm sticky top-0 z-50 border-b border-slate-200/60 transition-all duration-300">
         <div className="max-w-7xl mx-auto flex justify-between items-center">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-gradient-to-br from-indigo-600 to-violet-600 rounded-xl flex items-center justify-center text-white font-bold shadow-lg shadow-indigo-200">D</div>
@@ -136,7 +136,7 @@ const Dashboard = () => {
 
         {/* Main Content Grid */}
         <div className="flex justify-center">
-          <div className="w-full max-w-5xl">
+          <div className="w-full max-w-5xl p-2 md:p-0">
             <DonationForm />
           </div>
         </div>

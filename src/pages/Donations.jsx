@@ -28,7 +28,7 @@ const Donations = () => {
 
   return (
     <div className="min-h-screen bg-slate-50 font-sans">
-      <nav className="bg-white text-slate-800 px-6 py-4 shadow-sm sticky top-0 z-50 border-b border-slate-200">
+      <nav className="hidden md:block bg-white text-slate-800 px-6 py-4 shadow-sm sticky top-0 z-50 border-b border-slate-200">
         <div className="max-w-7xl mx-auto flex justify-between items-center">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 bg-indigo-600 rounded-lg flex items-center justify-center text-white font-bold">D</div>
