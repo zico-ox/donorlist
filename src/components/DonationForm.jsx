@@ -1,8 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { ref, push, set, update, onValue } from 'firebase/database';
-import { db } from '../firebase';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { addDonation } from '../services/sheetApi';
 
-const DonationForm = ({ existingData, onSuccess, onCancel }) => {
+const DonationForm = ({ onDonationAdded }) => {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const donationToEdit = location.state?.donationToEdit;
+
   const initialFormState = {
     donorInfo: {
       place: '',
@@ -18,40 +22,46 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
     },
     paymentDetails: {
       amount: '',
-      currency: 'INR',
       paid: '',
       balance: 0,
       mode: 'Cash'
     },
-    communication: {
-      reminderMode: 'WhatsApp',
-      labelSaved: false,
-      contactSaved: false,
-      tnxMessageSent: false,
-      tnxLetterSent: false,
-      duaSent: false,
-      documentSent: false
-    },
-    remarks: ''
+    remarks: '',
+    reminderMode: 'WhatsApp'
   };
 
   const [formData, setFormData] = useState(initialFormState);
-  const [showWhatsAppPopup, setShowWhatsAppPopup] = useState(false);
-  const [lastDonation, setLastDonation] = useState(null);
-  const [availablePlaces, setAvailablePlaces] = useState([]);
-  const [filteredPlaces, setFilteredPlaces] = useState([]);
-  const [showPlaceSuggestions, setShowPlaceSuggestions] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isEditMode, setIsEditMode] = useState(false);
 
-  // Load existing data if provided (Edit Mode)
   useEffect(() => {
-    if (existingData) {
-      setFormData(existingData);
-    } else {
-      setFormData(initialFormState);
+    if (donationToEdit) {
+      setIsEditMode(true);
+      setFormData({
+        donorInfo: {
+          place: donationToEdit.place || '',
+          sponsorName: donationToEdit.sponsorName || '',
+          nameInReceipt: donationToEdit.nameInReceipt || '',
+          phone: donationToEdit.phone || '',
+          language: donationToEdit.language || 'Malayalam',
+        },
+        donationDetails: {
+          unit: donationToEdit.unit || '',
+          items: donationToEdit.item || 'Food',
+          periodOfJoin: donationToEdit.periodOfJoin || 'One Time',
+        },
+        paymentDetails: {
+          amount: donationToEdit.amount || '',
+          paid: donationToEdit.paid || '',
+          balance: donationToEdit.balance || 0,
+          mode: donationToEdit.mode || 'Cash',
+        },
+        remarks: donationToEdit.remarks || '',
+        reminderMode: donationToEdit.reminderMode || 'WhatsApp',
+      });
     }
-  }, [existingData]);
-
-  // Auto-calculate balance
+  }, [donationToEdit]);
+  // Auto-calculate balance whenever amount or paid amount changes.
   useEffect(() => {
     const amount = parseFloat(formData.paymentDetails.amount) || 0;
     const paid = parseFloat(formData.paymentDetails.paid) || 0;
@@ -64,38 +74,9 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
     }));
   }, [formData.paymentDetails.amount, formData.paymentDetails.paid]);
 
-  // Fetch existing places for autocomplete
-  useEffect(() => {
-    const donationsRef = ref(db, 'donations');
-    const unsubscribe = onValue(donationsRef, (snapshot) => {
-      const data = snapshot.val();
-      if (data) {
-        const places = new Set();
-        Object.values(data).forEach(donation => {
-          if (donation.donorInfo?.place) {
-            places.add(donation.donorInfo.place);
-          }
-        });
-        setAvailablePlaces(Array.from(places).sort());
-      }
-    });
-    return () => unsubscribe();
-  }, []);
-
+  // A single handler for all form inputs.
+  // It can update nested state properties based on the 'section' argument.
   const handleChange = (section, field, value) => {
-    // Autocomplete logic for Place
-    if (section === 'donorInfo' && field === 'place') {
-      if (value) {
-        const filtered = availablePlaces.filter(place => 
-          place.toLowerCase().startsWith(value.toLowerCase())
-        );
-        setFilteredPlaces(filtered);
-        setShowPlaceSuggestions(true);
-      } else {
-        setShowPlaceSuggestions(false);
-      }
-    }
-
     if (section === 'root') {
       setFormData(prev => ({ ...prev, [field]: value }));
     } else {
@@ -109,103 +90,108 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
     }
   };
 
-  const handlePlaceSelect = (place) => {
-    setFormData(prev => ({
-      ...prev,
-      donorInfo: {
-        ...prev.donorInfo,
-        place: place
-      }
-    }));
-    setShowPlaceSuggestions(false);
-  };
-
   const handleSubmit = async (e) => {
     e.preventDefault();
-    try {
-      if (existingData && existingData.id) {
-        // Update existing donation
-        const donationRef = ref(db, `donations/${existingData.id}`);
-        const { id, ...dataToUpdate } = formData; // Exclude ID from data
-        await update(donationRef, dataToUpdate);
-        alert('Donation updated successfully!');
-      } else {
-        // Create new donation
-        const donationsRef = ref(db, 'donations');
-        const newDonationRef = push(donationsRef);
-        await set(newDonationRef, {
-          ...formData,
-          createdAt: new Date().toISOString()
-        });
-        
-        // Store details for WhatsApp popup before clearing form
-        setLastDonation({
-          name: formData.donorInfo.nameInReceipt,
-          phone: formData.donorInfo.phone,
-          amount: formData.paymentDetails.amount,
-          currency: formData.paymentDetails.currency
-        });
+    setIsSubmitting(true);
 
-        setFormData(initialFormState);
-        setShowWhatsAppPopup(true);
+    // The Google Sheet API expects a flat object.
+    // We flatten the form's state before sending.
+    const submissionData = {
+      // If in edit mode, we need to include an identifier, like the timestamp or a unique ID.
+      // This is crucial for the backend to know which row to update.
+      // We'll use the original timestamp as the unique identifier.
+      rowIdentifier: isEditMode ? donationToEdit.timestamp : null,
+      action: isEditMode ? 'update' : 'add',
+      // This assumes your sheet and API can handle updates.
+      timestamp: new Date().toISOString(),
+      place: formData.donorInfo.place,
+      sponsorName: formData.donorInfo.sponsorName,
+      nameInReceipt: formData.donorInfo.nameInReceipt,
+      phone: formData.donorInfo.phone,
+      language: formData.donorInfo.language,
+      unit: formData.donationDetails.unit,
+      item: formData.donationDetails.items, // API expects 'item'
+      periodOfJoin: formData.donationDetails.periodOfJoin,
+      amount: formData.paymentDetails.amount,
+      paid: formData.paymentDetails.paid,
+      balance: formData.paymentDetails.balance,
+      mode: formData.paymentDetails.mode,
+      remarks: formData.remarks,
+      reminderMode: formData.reminderMode,
+    };
+
+    try {
+      // The addDonation function will now handle both add and update
+      // based on the 'action' property in submissionData.
+      await addDonation(submissionData);
+      alert(isEditMode ? 'Donation updated successfully!' : 'Donation added successfully!');
+
+      setFormData(initialFormState); // Reset form on success
+      setIsEditMode(false);
+      // Clear location state after submission
+      navigate('.', { replace: true }); 
+      if (onDonationAdded) {
+        onDonationAdded(); // Notify parent to refresh data or navigate
       }
-      
-      if (onSuccess) onSuccess();
     } catch (error) {
       console.error("Error saving donation: ", error);
-      alert('Error saving donation');
+      alert('Error saving donation. See console for details.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
-  const handleSendWhatsApp = () => {
-    if (!lastDonation) return;
-    const { phone, name, amount, currency } = lastDonation;
-    // Remove non-digit characters for the URL
-    const cleanPhone = phone.replace(/[^\d+]/g, '');
-    
-    const message = `Dear *${name.toUpperCase()}*,\n\nWe gratefully acknowledge receipt of your donation of *${currency} ${amount}*. Thank you for your generous support.\n\nSincerely,\n*Donation Manager*`;
-    const url = `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
-    
-    window.open(url, '_blank');
-    setShowWhatsAppPopup(false);
+  const handleDelete = async () => {
+    if (window.confirm("Are you sure you want to delete this entry? This cannot be undone.")) {
+        setIsSubmitting(true);
+        try {
+            const submissionData = {
+                action: 'delete',
+                rowIdentifier: donationToEdit.timestamp, // Use timestamp to find the row
+            };
+            await addDonation(submissionData); // Re-using addDonation for all actions
+            alert('Donation deleted successfully!');
+            setFormData(initialFormState);
+            setIsEditMode(false);
+            navigate('.', { replace: true });
+            if (onDonationAdded) onDonationAdded();
+        } catch (error) {
+            console.error("Error deleting donation: ", error);
+            alert('Error deleting donation. See console for details.');
+        } finally {
+            setIsSubmitting(false);
+        }
+    }
+  }
+
+  const handleClose = () => {
+    setIsEditMode(false);
+    setFormData(initialFormState);
+    navigate('.', { replace: true, state: {} });
   };
 
+  // Reusing Tailwind CSS classes for a consistent UI
   const inputClass = "block w-full rounded-lg border-slate-300 border shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm py-2.5 px-3 transition-all duration-200 ease-in-out text-slate-700 placeholder-slate-400";
   const labelClass = "block text-sm font-medium text-slate-700 mb-1";
   const sectionHeaderClass = "text-lg font-semibold text-slate-800 border-b border-slate-200 pb-3 mb-3 md:mb-5 flex items-center gap-2";
   const numberBadgeClass = "flex h-6 w-6 items-center justify-center rounded-full bg-indigo-100 text-indigo-600 text-xs font-bold";
 
   return (
-    <>
-    {/* WhatsApp Success Popup */}
-    {showWhatsAppPopup && (
-      <div className="fixed inset-0 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center z-[60] p-4">
-        <div className="bg-white rounded-2xl shadow-2xl p-6 max-w-sm w-full transform transition-all scale-100 border border-slate-100">
-          <div className="text-center mb-6">
-            <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" className="w-8 h-8 text-green-600">
-                <path fillRule="evenodd" d="M1.5 4.5a3 3 0 013-3h1.372c.86 0 1.61.586 1.819 1.42l1.105 4.423a1.875 1.875 0 01-.694 1.955l-1.293.97c-.135.097-.168.276-.08.435 1.187 2.32 2.992 4.125 5.312 5.312.159.088.338.055.435-.08l.97-1.293a1.875 1.875 0 011.955-.694l4.423 1.105c.834.209 1.42.959 1.42 1.82V19.5a3 3 0 01-3 3h-2.25C8.552 22.5 1.5 15.448 1.5 5.25V4.5z" clipRule="evenodd" />
-              </svg>
-            </div>
-            <h3 className="text-xl font-bold text-slate-800 mb-2">Donation Added!</h3>
-            <p className="text-slate-600">Would you like to send a thank you message to <span className="font-semibold text-slate-800">{lastDonation?.name}</span>?</p>
-          </div>
-          <div className="space-y-3">
-            <button onClick={handleSendWhatsApp} className="w-full bg-[#25D366] hover:bg-[#128C7E] text-white font-bold py-3 px-4 rounded-xl flex items-center justify-center gap-2 transition-colors shadow-md hover:shadow-lg">
-              <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" fill="currentColor" viewBox="0 0 16 16"><path d="M13.601 2.326A7.854 7.854 0 0 0 7.994 0C3.627 0 .068 3.558.064 7.926c0 1.399.366 2.76 1.057 3.965L0 16l4.204-1.102a7.933 7.933 0 0 0 3.79.965h.004c4.368 0 7.926-3.558 7.93-7.93A7.898 7.898 0 0 0 13.6 2.326zM7.994 14.521a6.573 6.573 0 0 1-3.356-.92l-.24-.144-2.494.654.666-2.433-.156-.251a6.56 6.56 0 0 1-1.007-3.505c0-3.626 2.957-6.584 6.591-6.584a6.56 6.56 0 0 1 4.66 1.931 6.557 6.557 0 0 1 1.928 4.66c-.004 3.639-2.961 6.592-6.592 6.592zm3.615-4.934c-.197-.099-1.17-.578-1.353-.646-.182-.065-.315-.099-.445.099-.133.197-.513.646-.627.775-.114.133-.232.148-.43.05-.197-.1-.836-.308-1.592-.985-.59-.525-.985-1.175-1.103-1.372-.114-.198-.011-.304.088-.403.087-.088.197-.232.296-.346.1-.114.133-.198.198-.33.065-.134.034-.248-.015-.347-.05-.099-.445-1.076-.612-1.47-.16-.389-.323-.335-.445-.34-.114-.007-.247-.007-.38-.007a.729.729 0 0 0-.529.247c-.182.198-.691.677-.691 1.654 0 .977.71 1.916.81 2.049.098.133 1.394 2.132 3.383 2.992.47.205.84.326 1.129.418.475.152.904.129 1.246.08.38-.058 1.171-.48 1.338-.943.164-.464.164-.86.114-.943-.049-.084-.182-.133-.38-.232z"/></svg>
-              Send via WhatsApp
-            </button>
-            <button onClick={() => setShowWhatsAppPopup(false)} className="w-full bg-slate-100 hover:bg-slate-200 text-slate-600 font-semibold py-3 px-4 rounded-xl transition-colors">
-              Close
-            </button>
-          </div>
-        </div>
-      </div>
-    )}
-
-    <form onSubmit={handleSubmit} className="bg-white p-3 md:p-8 rounded-2xl shadow-lg border border-slate-100 space-y-6 md:space-y-8">
-      <div className="flex justify-between items-center border-b border-slate-100 pb-4">
-        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">{existingData ? 'Edit Donation' : 'New Donation'}</h2>
+    <form onSubmit={handleSubmit} className="bg-white p-6 md:p-8 rounded-2xl shadow-sm border border-slate-200 space-y-8 relative">
+      {isEditMode && (
+        <button
+          type="button"
+          onClick={handleClose}
+          className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 p-2 rounded-full hover:bg-slate-100 transition-colors"
+          title="Cancel Edit"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" strokeWidth={1.5} stroke="currentColor" className="w-6 h-6">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      )}
+      <div className="flex justify-between items-center border-b border-slate-200 pb-4">
+        <h2 className="text-2xl font-bold text-slate-800 tracking-tight">{isEditMode ? 'Edit Donation' : 'New Donation'}</h2>
         <span className="text-xs font-medium px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
           {new Date().toLocaleDateString()}
         </span>
@@ -213,7 +199,7 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
       {/* SECTION 1: Donor Information */}
-      <div className="bg-slate-50/50 p-3 md:p-5 rounded-xl border border-slate-100">
+      <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
         <h3 className={sectionHeaderClass}>
           <span className={numberBadgeClass}>1</span> Donor Information
         </h3>
@@ -227,35 +213,9 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
               <label className={labelClass}>Phone <span className="text-red-500">*</span></label>
               <input type="tel" className={inputClass} value={formData.donorInfo.phone} onChange={(e) => handleChange('donorInfo', 'phone', e.target.value)} required placeholder="Mobile number" />
             </div>
-            <div className="relative">
+            <div>
               <label className={labelClass}>Place</label>
-              <input 
-                type="text" 
-                className={inputClass} 
-                value={formData.donorInfo.place} 
-                onChange={(e) => handleChange('donorInfo', 'place', e.target.value)} 
-                onFocus={() => {
-                  if (formData.donorInfo.place) {
-                    const filtered = availablePlaces.filter(place => 
-                      place.toLowerCase().startsWith(formData.donorInfo.place.toLowerCase())
-                    );
-                    setFilteredPlaces(filtered);
-                    setShowPlaceSuggestions(true);
-                  }
-                }}
-                onBlur={() => setTimeout(() => setShowPlaceSuggestions(false), 200)}
-                placeholder="City/Location" 
-                autoComplete="off"
-              />
-              {showPlaceSuggestions && filteredPlaces.length > 0 && (
-                <ul className="absolute z-10 w-full bg-white border border-slate-200 rounded-lg shadow-lg max-h-48 overflow-y-auto mt-1 left-0">
-                  {filteredPlaces.map((place, index) => (
-                    <li key={index} className="px-4 py-2 hover:bg-indigo-50 cursor-pointer text-sm text-slate-700" onClick={() => handlePlaceSelect(place)}>
-                      {place}
-                    </li>
-                  ))}
-                </ul>
-              )}
+              <input type="text" className={inputClass} value={formData.donorInfo.place} onChange={(e) => handleChange('donorInfo', 'place', e.target.value)} placeholder="City/Location" />
             </div>
           </div>
           <div>
@@ -274,7 +234,7 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
       </div>
 
       {/* SECTION 2: Donation Details */}
-      <div className="bg-slate-50/50 p-3 md:p-5 rounded-xl border border-slate-100">
+      <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
         <h3 className={sectionHeaderClass}>
           <span className={numberBadgeClass}>2</span> Donation Details
         </h3>
@@ -294,7 +254,7 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className={labelClass}>Unit</label>
-              <input type="text" className={inputClass} value={formData.donationDetails.unit} onChange={(e) => handleChange('donationDetails', 'unit', e.target.value)} placeholder="e.g. 10kg" />
+              <input type="text" className={inputClass} value={formData.donationDetails.unit} onChange={(e) => handleChange('donationDetails', 'unit', e.target.value)} placeholder="e.g. 10kg, 1 item" />
             </div>
             <div>
               <label className={labelClass}>Period</label>
@@ -313,101 +273,79 @@ const DonationForm = ({ existingData, onSuccess, onCancel }) => {
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
       {/* SECTION 3: Payment Details */}
-      <div className="bg-slate-50/50 p-3 md:p-5 rounded-xl border border-slate-100">
+      <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
         <h3 className={sectionHeaderClass}>
           <span className={numberBadgeClass}>3</span> Payment Details
         </h3>
         <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
               <label className={labelClass}>Total Amount <span className="text-red-500">*</span></label>
               <input type="number" className={inputClass} value={formData.paymentDetails.amount} onChange={(e) => handleChange('paymentDetails', 'amount', e.target.value)} required placeholder="0.00" />
             </div>
             <div>
-              <label className={labelClass}>Currency</label>
-              <select className={inputClass} value={formData.paymentDetails.currency} onChange={(e) => handleChange('paymentDetails', 'currency', e.target.value)}>
-                <option value="INR">INR</option>
-                <option value="SAR">SAR</option>
-                <option value="AED">AED</option>
-              </select>
-            </div>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
               <label className={labelClass}>Paid Amount <span className="text-red-500">*</span></label>
               <input type="number" className={inputClass} value={formData.paymentDetails.paid} onChange={(e) => handleChange('paymentDetails', 'paid', e.target.value)} required placeholder="0.00" />
             </div>
-            <div>
-              <label className={labelClass}>Payment Mode</label>
-              <select className={inputClass} value={formData.paymentDetails.mode} onChange={(e) => handleChange('paymentDetails', 'mode', e.target.value)}>
-                <option value="Cash">Cash</option>
-                <option value="UPI">UPI</option>
-                <option value="Bank Transfer">Bank Transfer</option>
-                <option value="Online">Online</option>
-              </select>
-            </div>
+          </div>
+          <div>
+            <label className={labelClass}>Payment Mode</label>
+            <select className={inputClass} value={formData.paymentDetails.mode} onChange={(e) => handleChange('paymentDetails', 'mode', e.target.value)}>
+              <option value="Cash">Cash</option>
+              <option value="UPI">UPI</option>
+              <option value="Bank Transfer">Bank Transfer</option>
+              <option value="Online">Online</option>
+            </select>
           </div>
           <div className={`p-3 rounded-lg border ${formData.paymentDetails.balance > 0 ? 'bg-amber-50 border-amber-100 text-amber-700' : 'bg-emerald-50 border-emerald-100 text-emerald-700'}`}>
             <div className="flex justify-between items-center">
               <span className="text-sm font-medium">Balance Due</span>
-              <span className="text-lg font-bold">{formData.paymentDetails.balance}</span>
+              <span className="text-lg font-bold">₹ {formData.paymentDetails.balance}</span>
             </div>
           </div>
         </div>
       </div>
 
-      {/* SECTION 4: Communication & Follow-up */}
-      <div className="bg-slate-50/50 p-3 md:p-5 rounded-xl border border-slate-100">
+      {/* SECTION 4: Additional Info */}
+      <div className="bg-slate-50 p-5 rounded-xl border border-slate-200">
         <h3 className={sectionHeaderClass}>
-          <span className={numberBadgeClass}>4</span> Communication
+          <span className={numberBadgeClass}>4</span> Additional Info
         </h3>
-        <div className="mb-4">
-          <label className={labelClass}>Preferred Reminder Mode</label>
-          <select className={inputClass} value={formData.communication.reminderMode} onChange={(e) => handleChange('communication', 'reminderMode', e.target.value)}>
-            <option value="WhatsApp">WhatsApp</option>
-            <option value="SMS">SMS</option>
-            <option value="Call">Call</option>
-            <option value="Email">Email</option>
-          </select>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          {[
-            { label: 'Label Saved', key: 'labelSaved' },
-            { label: 'Contact Saved', key: 'contactSaved' },
-            { label: 'TNX Msg Sent', key: 'tnxMessageSent' },
-            { label: 'TNX Letter Sent', key: 'tnxLetterSent' },
-            { label: 'Dua Sent', key: 'duaSent' },
-            { label: 'Doc Sent', key: 'documentSent' }
-          ].map(({ label, key }) => (
-            <label key={key} className="flex items-center space-x-2 text-sm text-slate-600">
-              <input type="checkbox" checked={formData.communication[key]} onChange={(e) => handleChange('communication', key, e.target.checked)} className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4" />
-              <span>{label}</span>
-            </label>
-          ))}
+        <div className="space-y-4">
+          <div>
+            <label className={labelClass}>Preferred Reminder Mode</label>
+            <select className={inputClass} value={formData.reminderMode} onChange={(e) => handleChange('root', 'reminderMode', e.target.value)}>
+              <option value="WhatsApp">WhatsApp</option>
+              <option value="SMS">SMS</option>
+              <option value="Call">Call</option>
+              <option value="Email">Email</option>
+            </select>
+          </div>
+          <div>
+            <label className={labelClass}>Remarks</label>
+            <textarea placeholder="Add any additional notes here..." className={inputClass + " h-24 resize-none"} value={formData.remarks} onChange={(e) => handleChange('root', 'remarks', e.target.value)}></textarea>
+          </div>
         </div>
       </div>
       </div>
 
-      {/* SECTION 5: Additional Information */}
-      <div className="bg-slate-50/50 p-3 md:p-5 rounded-xl border border-slate-100">
-        <h3 className={sectionHeaderClass}>
-          <span className={numberBadgeClass}>5</span> Remarks
-        </h3>
-        <textarea placeholder="Add any additional notes here..." className={inputClass + " h-24 resize-none"} value={formData.remarks} onChange={(e) => handleChange('root', 'remarks', e.target.value)}></textarea>
-      </div>
-
-      <div className="flex gap-4 pt-4 border-t border-slate-100">
-        {onCancel && (
-          <button type="button" onClick={onCancel} className="w-full py-3 px-4 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold rounded-lg transition-all shadow-sm">
-            Cancel
+      <div className="flex gap-4 pt-6 border-t border-slate-100">
+        {isEditMode ? (
+          <>
+            <button type="button" onClick={handleDelete} disabled={isSubmitting} className="w-full py-3 px-4 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg shadow-md transition-all disabled:bg-red-400">
+              Delete Entry
+            </button>
+            <button type="submit" disabled={isSubmitting} className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-md transition-all disabled:bg-indigo-400">
+              {isSubmitting ? 'Updating...' : 'Update Entry'}
+            </button>
+          </>
+        ) : (
+          <button type="submit" disabled={isSubmitting} className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-md hover:shadow-lg transition-all transform hover:-translate-y-0.5 disabled:bg-indigo-400 disabled:cursor-not-allowed">
+            {isSubmitting ? 'Submitting...' : 'Add Donation'}
           </button>
         )}
-        <button type="submit" className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-lg shadow-md hover:shadow-lg transition-all transform hover:-translate-y-0.5">
-          {existingData ? 'Update Donation' : 'Add Donation'}
-        </button>
       </div>
     </form>
-    </>
   );
 };
 
